@@ -1,4 +1,3 @@
-
 name: Android APK Build
 
 on:
@@ -14,8 +13,6 @@ jobs:
     steps:
       - name: Projeyi indir
         uses: actions/checkout@v4
-      - name: Android projesini ZIP'ten çıkar
-        run: unzip -o VideoAI-Android-Prototype.zip
 
       - name: Java kur
         uses: actions/setup-java@v4
@@ -24,12 +21,14 @@ jobs:
           java-version: '17'
 
       - name: Android SDK kur
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@v3
 
       - name: Gradle kur
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+
+      - name: Projeyi düzelt
+        run: |
+          find VideoAI-Android -name "*.gradle.kts" -type f -exec sed -i 's/VERSION_1_8/VERSION_17/g; s/jvmTarget = "1.8"/jvmTarget = "17"/g' {} +
 
       - name: APK oluştur
         run: cd VideoAI-Android && gradle assembleDebug
