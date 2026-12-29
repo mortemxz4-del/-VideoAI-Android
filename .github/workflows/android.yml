@@ -28,13 +28,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Java ve Kotlin sürümünü eşitle
+      - name: Java ve Kotlin sürümünü düzelt
         run: |
           find project -name "*.gradle.kts" -type f -exec sed -i \
-            -e 's/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g' \
-            -e 's/jvmTarget = "1.8"/jvmTarget = "17"/g' {} +
+            -e 's/VERSION_1_8/VERSION_17/g' \
+            -e 's/"1.8"/"17"/g' {} +
         
+
+      
+            
+            
         
+  
 
       - name: APK oluştur
         run: |
