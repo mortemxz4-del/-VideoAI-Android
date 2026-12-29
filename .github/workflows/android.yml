@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Projeyi indir
         uses: actions/checkout@v4
+              - name: Android projesini ZIP'ten çıkar
+        run: unzip -o VideoAI-Android-Prototype.zip -d project
 
       - name: Java kur
         uses: actions/setup-java@v4
@@ -30,7 +32,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: APK oluştur
-        run: gradle assembleDebug
+        run: cd VideoAI-Android && gradle assembleDebug
 
       - name: APK dosyasını yükle
         uses: actions/upload-artifact@v4
