@@ -1,3 +1,4 @@
+
 name: Android APK Build
 
 on:
@@ -14,27 +15,32 @@ jobs:
       - name: Projeyi indir
         uses: actions/checkout@v4
 
+      - name: Projeyi ZIP'ten çıkar
+        run: unzip -o VideoAI-Android-Prototype.zip -d project
+
       - name: Java kur
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      
-        
-
       - name: Gradle kur
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Projeyi düzelt
-        run: |
-          find VideoAI-Android -name "*.gradle.kts" -type f -exec sed -i 's/VERSION_1_8/VERSION_17/g; s/jvmTarget = "1.8"/jvmTarget = "17"/g' {} +
+        with:
+          gradle-version: '8.9'
 
       - name: APK oluştur
-        run: cd VideoAI-Android && gradle assembleDebug
+        run: |
+          PROJECT_DIR=$(dirname "$(find project -name settings.gradle.kts -print -quit)")
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "Gradle projesi bulunamadı"
+            exit 1
+          fi
+          cd "$PROJECT_DIR"
+          gradle assembleDebug
 
       - name: APK dosyasını yükle
         uses: actions/upload-artifact@v4
         with:
           name: VideoAI-APK
-          path: VideoAI-Android/app/build/outputs/apk/debug/app-debug.apk
+          path: project/**/app/build/outputs/apk/debug/app-debug.apk
