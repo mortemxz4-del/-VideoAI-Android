@@ -28,7 +28,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-                - name: Java Kotlin sürümünü eşitle
+      - name: Java Kotlin sürümünü eşitle
         run: |
           find . -name "*.gradle.kts" -exec sed -i 's/jvmTarget = "17"/jvmTarget = "1.8"/g' {} +
 
