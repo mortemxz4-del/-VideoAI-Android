@@ -15,7 +15,7 @@ jobs:
       - name: Projeyi indir
         uses: actions/checkout@v4
       - name: Android projesini ZIP'ten çıkar
-        run: unzip -o VideoAI-Android-Prototype.zip -d VideoAI-Android
+        run: unzip -o VideoAI-Android-Prototype.zip
 
       - name: Java kur
         uses: actions/setup-java@v4
