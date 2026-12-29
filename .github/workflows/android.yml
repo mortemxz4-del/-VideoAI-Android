@@ -14,8 +14,8 @@ jobs:
     steps:
       - name: Projeyi indir
         uses: actions/checkout@v4
-              - name: Android projesini ZIP'ten çıkar
-        run: unzip -o VideoAI-Android-Prototype.zip -d project
+      - name: Android projesini ZIP'ten çıkar
+        run: unzip -o VideoAI-Android-Prototype.zip -d VideoAI-Android
 
       - name: Java kur
         uses: actions/setup-java@v4
@@ -38,4 +38,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: VideoAI-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: VideoAI-Android/app/build/outputs/apk/debug/app-debug.apk
