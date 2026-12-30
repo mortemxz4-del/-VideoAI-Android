@@ -2,15 +2,6 @@ package com.videoai.app
 
 import android.content.ContentValues
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
-import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,9 +11,7 @@ import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -49,6 +38,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -69,18 +59,14 @@ class MainActivity : ComponentActivity() {
 fun VideoAIApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("video_ai_prefs", Context.MODE_PRIVATE) }
+
+    var serverUrl by remember { mutableStateOf(prefs.getString("colab_url", "") ?: "") }
     var prompt by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf("Yazıdan video") }
-    var durationSec by remember { mutableIntStateOf(10) }
-    var status by remember { mutableStateOf("Aklındaki herhangi bir sahneyi Türkçe yaz ve videonu oluştur.") }
+    var durationSec by remember { mutableIntStateOf(5) }
+    var status by remember { mutableStateOf("Google Colab sunucu linkini gir, sahneyi yaz ve ücretsiz videonu üret.") }
     var isLoading by remember { mutableStateOf(false) }
     var videoFile by remember { mutableStateOf<File?>(null) }
-    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
-
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        selectedImageUri = uri
-        if (uri != null) status = "Fotoğraf seçildi. Süreyi seçip videoyu oluşturabilirsin."
-    }
 
     MaterialTheme(colorScheme = darkColorScheme(background = Ink, surface = Panel, primary = Purple)) {
         Column(
@@ -93,35 +79,28 @@ fun VideoAIApp() {
                 Text("VIDEO AI", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             }
             Spacer(Modifier.height(6.dp))
-            Text("Hayal et. Yaz. Ücretsiz videoya dönüştür.", color = Muted, fontSize = 14.sp)
-            Spacer(Modifier.height(20.dp))
+            Text("Ücretsiz Google Colab GPU Video Motoru", color = Muted, fontSize = 14.sp)
+            Spacer(Modifier.height(16.dp))
 
-            Text("Ne oluşturmak istiyorsun?", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = { serverUrl = it.trim().trimEnd('/'); prefs.edit().putString("colab_url", serverUrl).apply() },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Cloud, null, tint = Purple) },
+                label = { Text("Google Colab Sunucu Linki", fontSize = 12.sp) },
+                placeholder = { Text("https://trycloudflare.com", fontSize = 13.sp) },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
+                    focusedTextColor = Color.White, unfocusedTextColor = Color.White
+                )
+            )
+            Spacer(Modifier.height(16.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ModeButton("Yazıdan video", mode == "Yazıdan video", Modifier.weight(1f)) { mode = "Yazıdan video" }
-                ModeButton("Fotoğraftan video", mode == "Fotoğraftan video", Modifier.weight(1f)) { mode = "Fotoğraftan video" }
-            }
-
-            if (mode == "Fotoğraftan video") {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { imagePicker.launch("image/*") },
-                    modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Purple)
-                ) {
-                    Icon(Icons.Default.Image, null, tint = Purple)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (selectedImageUri != null) "Fotoğraf seçildi (Değiştir)" else "Galeriden fotoğraf seç", color = Color.White)
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
             Text("Video süresi seç", color = Color.White, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(5, 10, 15, 20).forEach { sec ->
+                listOf(4, 8, 12).forEach { sec ->
                     ModeButton("${sec} sn", durationSec == sec, Modifier.weight(1f)) { durationSec = sec }
                 }
             }
@@ -132,7 +111,7 @@ fun VideoAIApp() {
             OutlinedTextField(
                 value = prompt, onValueChange = { prompt = it },
                 modifier = Modifier.fillMaxWidth().height(120.dp),
-                placeholder = { Text("Aklındaki herhangi bir sahneyi detaylıca yaz...") },
+                placeholder = { Text("Örnek: Gökyüzünde kanat çırparak uçan kartal...") },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
@@ -144,13 +123,13 @@ fun VideoAIApp() {
 
             Button(
                 onClick = {
-                    if (mode == "Yazıdan video" && prompt.isBlank()) { status = "Önce videonun nasıl olacağını yaz."; return@Button }
-                    if (mode == "Fotoğraftan video" && selectedImageUri == null) { status = "Lütfen önce bir fotoğraf seç."; return@Button }
+                    if (!serverUrl.startsWith("http")) { status = "Lütfen önce geçerli Google Colab linkini yapıştır."; return@Button }
+                    if (prompt.isBlank()) { status = "Önce videonun nasıl olacağını yaz."; return@Button }
                     isLoading = true; videoFile = null
                     scope.launch {
-                        val res = createFreeAIVideo(context, prompt, mode == "Fotoğraftan video", selectedImageUri, durationSec) { status = it }
+                        val res = generateColabVideo(context, serverUrl, prompt, durationSec) { status = it }
                         isLoading = false
-                        if (res != null) { videoFile = res; status = "${durationSec} saniyelik video başarıyla oluşturuldu!" }
+                        if (res != null) { videoFile = res; status = "Gerçek hareketli video başarıyla oluşturuldu!" }
                     }
                 },
                 enabled = !isLoading, modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -159,14 +138,13 @@ fun VideoAIApp() {
                 if (isLoading) {
                     CircularProgressIndicator(color = Color(0xFF120D20), modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("Üretiliyor...", fontWeight = FontWeight.Bold, color = Color(0xFF120D20))
+                    Text("GPU Video Üretiyor...", fontWeight = FontWeight.Bold, color = Color(0xFF120D20))
                 } else {
                     Icon(Icons.Default.AutoAwesome, null, tint = Color(0xFF120D20))
                     Spacer(Modifier.width(8.dp))
-                    Text("Video oluştur (${durationSec} sn)", fontWeight = FontWeight.Bold, color = Color(0xFF120D20))
+                    Text("Gerçek Video Oluştur (${durationSec} sn)", fontWeight = FontWeight.Bold, color = Color(0xFF120D20))
                 }
             }
-
             Spacer(Modifier.height(14.dp))
             Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(16.dp)) {
@@ -212,9 +190,8 @@ private fun ModeButton(label: String, selected: Boolean, modifier: Modifier, onC
     OutlinedButton(
         onClick = onClick, modifier = modifier.height(48.dp), shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.outlinedButtonColors(containerColor = if (selected) Color(0xFF30234F) else Panel, contentColor = Color.White),
-        border = BorderStroke(1.dp, if (selected) Purple else Color(0xFF454158)),
-        contentPadding = PaddingValues(horizontal = 6.dp)
-    ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+        border = BorderStroke(1.dp, if (selected) Purple else Color(0xFF454158))
+    ) { Text(label, fontSize = 12.sp) }
 }
 
 private suspend fun translateTrToEn(text: String): String = withContext(Dispatchers.IO) {
@@ -222,8 +199,6 @@ private suspend fun translateTrToEn(text: String): String = withContext(Dispatch
         .replace("videosu olustur", "", ignoreCase = true)
         .replace("videosu yap", "", ignoreCase = true)
         .replace("video oluştur", "", ignoreCase = true)
-        .replace("video olustur", "", ignoreCase = true)
-        .replace("video yap", "", ignoreCase = true)
         .trim().ifBlank { text }
     val q = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
 
@@ -234,9 +209,7 @@ private suspend fun translateTrToEn(text: String): String = withContext(Dispatch
         }
         val json = JSONObject(conn.inputStream.bufferedReader().readText())
         val translated = json.optJSONObject("responseData")?.optString("translatedText", "")?.trim() ?: ""
-        if (translated.isNotBlank() && !translated.equals(clean, ignoreCase = true)) {
-            return@withContext translated
-        }
+        if (translated.isNotBlank() && !translated.equals(clean, ignoreCase = true)) return@withContext translated
     } catch (_: Exception) {}
 
     try {
@@ -255,156 +228,61 @@ private suspend fun translateTrToEn(text: String): String = withContext(Dispatch
     clean
 }
 
-private suspend fun createFreeAIVideo(
+private suspend fun generateColabVideo(
     context: Context,
+    serverUrl: String,
     trPrompt: String,
-    isPhotoMode: Boolean,
-    imageUri: Uri?,
     durationSec: Int,
     onProgress: (String) -> Unit
 ): File? = withContext(Dispatchers.IO) {
     try {
-        val frames = mutableListOf<Bitmap>()
-        if (isPhotoMode && imageUri != null) {
-            withContext(Dispatchers.Main) { onProgress("Fotoğraf işleniyor...") }
-            val bmp = context.contentResolver.openInputStream(imageUri)?.use { BitmapFactory.decodeStream(it) }
-                ?: return@withContext null
-            frames.add(bmp)
-        } else {
-            withContext(Dispatchers.Main) { onProgress("Yazın yapay zeka için çevriliyor...") }
-            val enPrompt = translateTrToEn(trPrompt)
-            val host = "image." + "pollinations.ai"
-            val sceneCount = if (durationSec >= 15) 5 else if (durationSec >= 10) 4 else 3
-            val cameraStyles = listOf(
-                "wide establishing shot, cinematic lighting, photorealistic, 8k",
-                "dynamic action angle, motion blur, cinematic film still, 8k",
-                "medium tracking shot, dramatic atmosphere, hyperrealistic, 8k",
-                "close up detailed perspective, rich textures, 8k",
-                "epic sweeping final shot, golden lighting, masterpiece, 8k"
-            )
-            for (idx in 0 until sceneCount) {
-                withContext(Dispatchers.Main) { onProgress("Sahne ${idx + 1}/$sceneCount çiziliyor ($enPrompt)...") }
-                val style = cameraStyles[idx % cameraStyles.size]
-                val scenePrompt = "$enPrompt, main focus on $enPrompt, $style"
-                val q = URLEncoder.encode(scenePrompt, "UTF-8").replace("+", "%20")
-                val seed = (1000..999999).random()
-                val conn = (URL("https://$host/prompt/$q?width=720&height=480&nologo=true&seed=$seed").openConnection() as HttpURLConnection).apply {
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Android)")
-                    connectTimeout = 60000; readTimeout = 60000
-                }
-                if (conn.responseCode in 200..299) {
-                    val bmp = conn.inputStream.use { BitmapFactory.decodeStream(it) }
-                    if (bmp != null) frames.add(bmp)
-                }
-            }
-            if (frames.isEmpty()) {
-                withContext(Dispatchers.Main) { onProgress("Görsel sunucusu geçici olarak meşgul, birkaç saniye sonra tekrar dene.") }
-                return@withContext null
-            }
+        withContext(Dispatchers.Main) { onProgress("Türkçe komut İngilizceye çevriliyor...") }
+        val enPrompt = translateTrToEn(trPrompt)
+
+        withContext(Dispatchers.Main) { onProgress("Google Colab T4 GPU videoyu üretiyor ($enPrompt)...") }
+        val payload = JSONObject().apply {
+            put("prompt", enPrompt)
+            put("seconds", durationSec)
+        }.toString()
+
+        val conn = (URL("$serverUrl/generate").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json")
+            connectTimeout = 300000
+            readTimeout = 300000
+            doOutput = true
+        }
+        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+
+        if (conn.responseCode !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.readText()?.take(120) ?: ""
+            withContext(Dispatchers.Main) { onProgress("Sunucu hatası (${conn.responseCode}): $err") }
+            return@withContext null
         }
 
-        withContext(Dispatchers.Main) { onProgress("$durationSec saniyelik MP4 video oluşturuluyor...") }
-        val outFile = File(context.cacheDir, "video_ai_${System.currentTimeMillis()}.mp4")
-        encodeBitmapsToMp4(frames, durationSec, outFile)
+        withContext(Dispatchers.Main) { onProgress("Üretilen video telefona indiriliyor...") }
+        val outFile = File(context.cacheDir, "colab_video_${System.currentTimeMillis()}.mp4")
+        conn.inputStream.use { i -> FileOutputStream(outFile).use { o -> i.copyTo(o) } }
         if (outFile.exists() && outFile.length() > 1000) outFile else null
     } catch (e: Exception) {
-        withContext(Dispatchers.Main) { onProgress("Hata oluştu: ${e.message}") }
+        withContext(Dispatchers.Main) { onProgress("Bağlantı hatası: Colab sekmesinin açık olduğundan emin ol. (${e.message})") }
         null
     }
 }
 
-private fun encodeBitmapsToMp4(bitmaps: List<Bitmap>, durationSec: Int, outFile: File) {
-    val width = 640
-    val height = 480
-    val fps = 24
-    val totalFrames = durationSec * fps
-    val framesPerScene = (totalFrames / bitmaps.size).coerceAtLeast(24)
-
-    val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        setInteger(MediaFormat.KEY_BIT_RATE, 2500000)
-        setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-    }
-
-    val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-    val surface = codec.createInputSurface()
-    codec.start()
-
-    val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-    var trackIndex = -1
-    var muxerStarted = false
-    val bufferInfo = MediaCodec.BufferInfo()
-    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-
-    for (frame in 0..totalFrames) {
-        if (frame < totalFrames) {
-            val sceneIdx = (frame / framesPerScene).coerceAtMost(bitmaps.size - 1)
-            val localProgress = (frame % framesPerScene).toFloat() / framesPerScene.toFloat()
-            val src = bitmaps[sceneIdx]
-
-            val canvas: Canvas = surface.lockCanvas(null)
-            val scale = if (sceneIdx % 2 == 0) 1.0f + (0.16f * localProgress) else 1.16f - (0.16f * localProgress)
-            val scaledW = width * scale
-            val scaledH = height * scale
-            val dx = -(scaledW - width) * localProgress
-            val dy = -(scaledH - height) * 0.5f
-            paint.alpha = 255
-            canvas.drawBitmap(src, null, RectF(dx, dy, dx + scaledW, dy + scaledH), paint)
-
-            if (sceneIdx + 1 < bitmaps.size && localProgress > 0.78f) {
-                val fadeAlpha = (((localProgress - 0.78f) / 0.22f) * 255).toInt().coerceIn(0, 255)
-                paint.alpha = fadeAlpha
-                canvas.drawBitmap(bitmaps[sceneIdx + 1], null, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
-            }
-            surface.unlockCanvasAndPost(canvas)
-        } else {
-            codec.signalEndOfInputStream()
-        }
-
-        while (true) {
-            val status = codec.dequeueOutputBuffer(bufferInfo, 10000)
-if (status == MediaCodec.INFO_TRY_AGAIN_LATER) {
-if (frame < totalFrames) break
-} else if (status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-trackIndex = muxer.addTrack(codec.outputFormat)
-muxer.start()
-muxerStarted = true
-} else if (status >= 0) {
-val encodedData = codec.getOutputBuffer(status) ?: continue
-if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) bufferInfo.size = 0
-if (bufferInfo.size > 0 && muxerStarted) {
-bufferInfo.presentationTimeUs = (frame * 1_000_000L) / fps
-encodedData.position(bufferInfo.offset)
-encodedData.limit(bufferInfo.offset + bufferInfo.size)
-muxer.writeSampleData(trackIndex, encodedData, bufferInfo)
-}
-codec.releaseOutputBuffer(status, false)
-if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
-}
-}
-}
-codec.stop()
-codec.release()
-if (muxerStarted) {
-muxer.stop()
-muxer.release()
-}
-}
 private fun saveVideoToGallery(context: Context, file: File) {
-try {
-val values = ContentValues().apply {
-put(MediaStore.Video.Media.DISPLAY_NAME, "VideoAI_${System.currentTimeMillis()}.mp4")
-put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/VideoAI")
-}
-val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-if (uri != null) {
-context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-Toast.makeText(context, "Video Galeriye kaydedildi!", Toast.LENGTH_LONG).show()
-}
-} catch (e: Exception) {
-Toast.makeText(context, "Hata: ${e.message}", Toast.LENGTH_LONG).show()
-}
+    try {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "VideoAI_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/VideoAI")
+        }
+        val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri != null) {
+            context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+            Toast.makeText(context, "Video Galeriye kaydedildi!", Toast.LENGTH_LONG).show()
+        }
+    } catch (e: Exception) {
+        Toast.makeText(context, "Hata: ${e.message}", Toast.LENGTH_LONG).show()
+    }
 }
