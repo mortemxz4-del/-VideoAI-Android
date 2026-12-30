@@ -155,7 +155,7 @@ fun VideoAIApp() {
 
             Button(
                 onClick = {
-                    if (!apiKey.startsWith("sk-")) { status = "Lütfen geçerli bir SiliconFlow (sk-...) API anahtarı gir."; return@Button }
+                    if (apiKey.length < 10) { status = "Lütfen geçerli bir SiliconFlow API anahtarı gir."; return@Button }
                     if (prompt.isBlank()) { status = "Önce videonun nasıl olacağını yaz."; return@Button }
                     if (mode == "Fotoğraftan video" && selectedImageUri == null) { status = "Lütfen önce galeriden bir fotoğraf seç."; return@Button }
                     isLoading = true; videoFile = null
