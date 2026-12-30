@@ -235,8 +235,12 @@ var videoUrl: String? = null
 sConn.inputStream.bufferedReader().useLines { lines ->
 for (line in lines) {
 if (line.startsWith("data:") && line.contains(".mp4")) {
-videoUrl = Regex(""url"\s*:\s*"([^"]+\.mp4[^"]*)"").find(line)?.groupValues?.get(1)
-if (videoUrl != null) break
+val afterUrl = line.substringAfter("url", "")
+val extracted = afterUrl.substringAfter(":", "").trim().trimStart('"', ' ').substringBefore('"')
+if (extracted.contains(".mp4")) {
+videoUrl = extracted
+break
+}
 }
 }
 }
