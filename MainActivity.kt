@@ -2,6 +2,15 @@ package com.videoai.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -38,9 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -61,11 +68,9 @@ class MainActivity : ComponentActivity() {
 fun VideoAIApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("video_ai_prefs", Context.MODE_PRIVATE) }
-    var hfToken by remember { mutableStateOf(prefs.getString("hf_token", "") ?: "") }
     var prompt by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("Yazıdan video") }
-    var status by remember { mutableStateOf("Bir fikir yaz ve video oluşturmayı dene.") }
+    var status by remember { mutableStateOf("Bir fikir yaz ve ücretsiz AI videonu oluştur.") }
     var isLoading by remember { mutableStateOf(false) }
     var videoFile by remember { mutableStateOf<File?>(null) }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
@@ -86,23 +91,9 @@ fun VideoAIApp() {
                 Text("VIDEO AI", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             }
             Spacer(Modifier.height(6.dp))
-            Text("Hayal et. Yaz. Videoya dönüştür.", color = Muted, fontSize = 14.sp)
-            Spacer(Modifier.height(16.dp))
+            Text("Hayal et. Yaz. Ücretsiz videoya dönüştür.", color = Muted, fontSize = 14.sp)
+            Spacer(Modifier.height(22.dp))
 
-            OutlinedTextField(
-                value = hfToken,
-                onValueChange = { hfToken = it.trim(); prefs.edit().putString("hf_token", hfToken).apply() },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                leadingIcon = { Icon(Icons.Default.Key, null, tint = Purple) },
-                label = { Text("Hugging Face Token (hf_...)", fontSize = 12.sp) },
-                placeholder = { Text("hf_xxxxxxxxxxxx", fontSize = 13.sp) },
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
-                    focusedTextColor = Color.White, unfocusedTextColor = Color.White
-                )
-            )
-            Spacer(Modifier.height(16.dp))
             Text("Ne oluşturmak istiyorsun?", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
 
@@ -142,10 +133,11 @@ fun VideoAIApp() {
 
             Button(
                 onClick = {
-                    if (prompt.isBlank()) { status = "Önce videonun nasıl olacağını yaz."; return@Button }
+                    if (mode == "Yazıdan video" && prompt.isBlank()) { status = "Önce videonun nasıl olacağını yaz."; return@Button }
+                    if (mode == "Fotoğraftan video" && selectedImageUri == null) { status = "Lütfen önce bir fotoğraf seç."; return@Button }
                     isLoading = true; videoFile = null
                     scope.launch {
-                        val res = generateAIVideo(context, prompt, hfToken) { status = it }
+                        val res = createFreeAIVideo(context, prompt, mode == "Fotoğraftan video", selectedImageUri) { status = it }
                         isLoading = false
                         if (res != null) { videoFile = res; status = "Video başarıyla oluşturuldu!" }
                     }
@@ -226,48 +218,108 @@ private suspend fun translateTrToEn(text: String): String = withContext(Dispatch
     } catch (_: Exception) { text }
 }
 
-private suspend fun generateAIVideo(context: Context, trPrompt: String, token: String, onProgress: (String) -> Unit): File? = withContext(Dispatchers.IO) {
-    withContext(Dispatchers.Main) { onProgress("Türkçe metin İngilizceye çevriliyor...") }
-    val enPrompt = translateTrToEn(trPrompt)
-    val router = "https://" + "router.huggingface.co"
-    var lastError = "Bağlantı kurulamadı"
-
-    if (token.startsWith("hf_")) {
-        val providers = listOf(
-            "fal-ai/models/Wan-AI/Wan2.1-T2V-14B",
-            "fal-ai/models/Lightricks/LTX-Video",
-            "replicate/models/wan-video/wan-2.1-t2v-480p",
-            "hf-inference/models/Wan-AI/Wan2.1-T2V-1.3B"
-        )
-        for (endpoint in providers) {
-            try {
-                withContext(Dispatchers.Main) { onProgress("Video üretiliyor ($enPrompt)...") }
-                val conn = (URL("$router/$endpoint").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Content-Type", "application/json")
-                    connectTimeout = 120000; readTimeout = 120000; doOutput = true
-                }
-                conn.outputStream.use { it.write(JSONObject().put("inputs", enPrompt).toString().toByteArray()) }
-                val code = conn.responseCode
-                if (code in 200..299) {
-                    val out = File(context.cacheDir, "ai_${System.currentTimeMillis()}.mp4")
-                    conn.inputStream.use { i -> FileOutputStream(out).use { o -> i.copyTo(o) } }
-                    if (out.exists() && out.length() > 2000) return@withContext out
-                } else {
-                    val errText = conn.errorStream?.bufferedReader()?.readText()?.take(120) ?: ""
-                    lastError = "HF Kod $code: $errText"
-                }
-            } catch (e: Exception) {
-                lastError = "Hata: ${e.message}"
+private suspend fun createFreeAIVideo(
+    context: Context,
+    trPrompt: String,
+    isPhotoMode: Boolean,
+    imageUri: Uri?,
+    onProgress: (String) -> Unit
+): File? = withContext(Dispatchers.IO) {
+    try {
+        val bitmap: Bitmap = if (isPhotoMode && imageUri != null) {
+            withContext(Dispatchers.Main) { onProgress("Fotoğraf işleniyor...") }
+            context.contentResolver.openInputStream(imageUri)?.use { BitmapFactory.decodeStream(it) }
+                ?: return@withContext null
+        } else {
+            withContext(Dispatchers.Main) { onProgress("Türkçe komut İngilizceye çevriliyor...") }
+            val enPrompt = translateTrToEn(trPrompt)
+            withContext(Dispatchers.Main) { onProgress("Ücretsiz AI motoru sahneyi çiziyor ($enPrompt)...") }
+            val host = "https://" + "image.pollinations.ai"
+            val q = URLEncoder.encode("$enPrompt, cinematic, high quality, detailed, 4k", "UTF-8")
+            val seed = (1000..999999).random()
+            val conn = (URL("$host/prompt/$q?width=720&height=480&nologo=true&seed=$seed").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 60000; readTimeout = 60000
             }
+            conn.inputStream.use { BitmapFactory.decodeStream(it) } ?: return@withContext null
         }
-    } else {
-        lastError = "Lütfen geçerli bir hf_ Token gir."
+
+        withContext(Dispatchers.Main) { onProgress("Sahne akıcı MP4 videoya dönüştürülüyor...") }
+        val outFile = File(context.cacheDir, "video_ai_${System.currentTimeMillis()}.mp4")
+        encodeBitmapToMp4(bitmap, outFile)
+        if (outFile.exists() && outFile.length() > 1000) outFile else null
+    } catch (e: Exception) {
+        withContext(Dispatchers.Main) { onProgress("Hata oluştu: ${e.message}") }
+        null
+    }
+}
+
+private fun encodeBitmapToMp4(src: Bitmap, outFile: File) {
+    val width = 640
+    val height = 480
+    val fps = 24
+    val totalFrames = 96
+    val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+        setInteger(MediaFormat.KEY_BIT_RATE, 2000000)
+        setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
     }
 
-    withContext(Dispatchers.Main) { onProgress(lastError) }
-    null
+    val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+    val surface = codec.createInputSurface()
+    codec.start()
+
+    val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    var trackIndex = -1
+    var muxerStarted = false
+    val bufferInfo = MediaCodec.BufferInfo()
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    for (frame in 0..totalFrames) {
+        if (frame < totalFrames) {
+            val canvas: Canvas = surface.lockCanvas(null)
+            val progress = frame.toFloat() / totalFrames.toFloat()
+            val scale = 1.0f + (0.18f * progress)
+            val scaledW = width * scale
+            val scaledH = height * scale
+            val dx = -(scaledW - width) * progress
+            val dy = -(scaledH - height) * 0.5f
+            canvas.drawBitmap(src, null, RectF(dx, dy, dx + scaledW, dy + scaledH), paint)
+            surface.unlockCanvasAndPost(canvas)
+        } else {
+            codec.signalEndOfInputStream()
+        }
+
+        while (true) {
+            val status = codec.dequeueOutputBuffer(bufferInfo, 10000)
+            if (status == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                if (frame < totalFrames) break
+            } else if (status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                trackIndex = muxer.addTrack(codec.outputFormat)
+                muxer.start()
+                muxerStarted = true
+            } else if (status >= 0) {
+                val encodedData = codec.getOutputBuffer(status) ?: continue
+                if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) bufferInfo.size = 0
+                if (bufferInfo.size > 0 && muxerStarted) {
+                    bufferInfo.presentationTimeUs = (frame * 1_000_000L) / fps
+                    encodedData.position(bufferInfo.offset)
+                    encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                    muxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+                }
+                codec.releaseOutputBuffer(status, false)
+                if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+            }
+        }
+    }
+
+    codec.stop()
+    codec.release()
+    if (muxerStarted) {
+        muxer.stop()
+        muxer.release()
+    }
 }
 
 private fun saveVideoToGallery(context: Context, file: File) {
