@@ -90,7 +90,7 @@ fun VideoAIApp() {
                 Text("VIDEO AI", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             }
             Spacer(Modifier.height(6.dp))
-            Text("SiliconFlow Wan 2.1 Gerçek Hareketli Video Motoru", color = Muted, fontSize = 14.sp)
+            Text("SiliconFlow Otomatik Video Motoru", color = Muted, fontSize = 14.sp)
             Spacer(Modifier.height(16.dp))
 
             OutlinedTextField(
@@ -98,8 +98,8 @@ fun VideoAIApp() {
                 onValueChange = { apiKey = it.trim(); prefs.edit().putString("sf_key", apiKey).apply() },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                 leadingIcon = { Icon(Icons.Default.Key, null, tint = Purple) },
-                label = { Text("SiliconFlow API Anahtarı (sk-...)", fontSize = 12.sp) },
-                placeholder = { Text("sk-xxxxxxxxxxxxxxxx", fontSize = 13.sp) },
+                label = { Text("SiliconFlow API Anahtarı", fontSize = 12.sp) },
+                placeholder = { Text("pk-xxxx veya sk-xxxx", fontSize = 13.sp) },
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
@@ -260,6 +260,7 @@ private suspend fun translateTrToEn(text: String): String = withContext(Dispatch
 
     clean
 }
+
 private suspend fun generateSiliconFlowVideo(
     context: Context,
     apiKey: String,
@@ -274,11 +275,43 @@ private suspend fun generateSiliconFlowVideo(
         val enPrompt = translateTrToEn(trPrompt)
 
         val sfHost = "api." + "siliconflow.com"
-        val models = if (isPhotoMode) {
-            listOf("Wan-AI/Wan2.2-I2V-A14B", "Wan-AI/Wan2.2-TI2V-5B")
+        val discoveredModels = mutableListOf<String>()
+
+        try {
+            withContext(Dispatchers.Main) { onProgress("Hesabındaki aktif video modelleri kontrol ediliyor...") }
+            val mConn = (URL("https://$sfHost/v1/models").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                connectTimeout = 15000; readTimeout = 15000
+            }
+            if (mConn.responseCode in 200..299) {
+                val mJson = JSONObject(mConn.inputStream.bufferedReader().readText())
+                val arr = mJson.optJSONArray("data")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.getJSONObject(i).optString("id")
+                        val low = id.lowercase()
+                        val isVideo = low.contains("t2v") || low.contains("i2v") || low.contains("ti2v") ||
+                            low.contains("video") || low.contains("wan") || low.contains("hunyuan") ||
+                            low.contains("minimax") || low.contains("mochi") || low.contains("cogvideo")
+                        if (isVideo) {
+                            if (isPhotoMode && (low.contains("i2v") || low.contains("ti2v"))) {
+                                discoveredModels.add(id)
+                            } else if (!isPhotoMode && !low.contains("-i2v")) {
+                                discoveredModels.add(id)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        val fallbackModels = if (isPhotoMode) {
+            listOf("Pro/Wan-AI/Wan2.2-I2V-A14B", "Wan-AI/Wan2.2-I2V-A14B", "Wan-AI/Wan2.2-TI2V-5B", "Pro/Wan-AI/Wan2.1-I2V-14B-720P")
         } else {
-            listOf("Wan-AI/Wan2.2-T2V-A14B", "Wan-AI/Wan2.2-TI2V-5B", "tencent/HunyuanVideo")
+            listOf("Pro/Wan-AI/Wan2.2-T2V-A14B", "Wan-AI/Wan2.2-T2V-A14B", "Wan-AI/Wan2.2-TI2V-5B", "Pro/Wan-AI/Wan2.1-T2V-14B", "MiniMaxAI/MiniMax-H3")
         }
+
+        val modelsToTry = (discoveredModels + fallbackModels).distinct()
 
         var imageBase64: String? = null
         if (isPhotoMode && imageUri != null) {
@@ -288,10 +321,10 @@ private suspend fun generateSiliconFlowVideo(
             imageBase64 = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
         }
 
-        var lastError = "Model yanıt vermedi"
+        var lastError = "Aktif video modeli bulunamadı"
         var requestId = ""
 
-        for (modelName in models) {
+        for (modelName in modelsToTry) {
             val payloadObj = JSONObject().apply {
                 put("model", modelName)
                 put("prompt", enPrompt)
@@ -299,7 +332,7 @@ private suspend fun generateSiliconFlowVideo(
                 if (imageBase64 != null) put("image", imageBase64)
             }
 
-            withContext(Dispatchers.Main) { onProgress("Model deneniyor: $modelName ($enPrompt)...") }
+            withContext(Dispatchers.Main) { onProgress("Video başlatılıyor: $modelName ($enPrompt)...") }
             val submitConn = (URL("https://$sfHost/v1/video/submit").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Authorization", "Bearer $apiKey")
@@ -315,8 +348,8 @@ private suspend fun generateSiliconFlowVideo(
                 if (requestId.isNotBlank()) break
             } else {
                 val err = submitConn.errorStream?.bufferedReader()?.readText()?.take(140) ?: ""
-                lastError = "SiliconFlow ($submitCode): $err"
-                if (submitCode == 401 || submitCode == 402) break
+                lastError = "SiliconFlow ($submitCode) [$modelName]: $err"
+                if (submitCode == 401 || submitCode == 402 || submitCode == 403) break
             }
         }
 
@@ -343,44 +376,42 @@ private suspend fun generateSiliconFlowVideo(
             if (stConn.responseCode in 200..299) {
                 val stJson = JSONObject(stConn.inputStream.bufferedReader().readText())
                 val st = stJson.optString("status")
-                if (st == "Succeed") {
-                    val videos = stJson.optJSONObject("results")?.optJSONArray("videos")
-                    val videoUrl = videos?.optJSONObject(0)?.optString("url") ?: ""
-                    if (videoUrl.isNotBlank()) {
-                        withContext(Dispatchers.Main) { onProgress("Video indiriliyor...") }
-                        val outFile = File(context.cacheDir, "sf_video_${System.currentTimeMillis()}.mp4")
-                        URL(videoUrl).openStream().use { i -> FileOutputStream(outFile).use { o -> i.copyTo(o) } }
-                        if (outFile.exists() && outFile.length() > 1000) return@withContext outFile
-                    }
-                    break
-                } else if (st == "Failed") {
-                    withContext(Dispatchers.Main) { onProgress("Üretim başarısız: ${stJson.optString("reason")}") }
-                    return@withContext null
-                }
-            }
-        }
-        withContext(Dispatchers.Main) { onProgress("İşlem zaman aşımına uğradı, tekrar dene.") }
-        null
-    } catch (e: Exception) {
-        withContext(Dispatchers.Main) { onProgress("Hata: ${e.message}") }
-        null
-    }
+if (st == "Succeed") {
+val videos = stJson.optJSONObject("results")?.optJSONArray("videos")
+val videoUrl = videos?.optJSONObject(0)?.optString("url") ?: ""
+if (videoUrl.isNotBlank()) {
+withContext(Dispatchers.Main) { onProgress("Video indiriliyor...") }
+val outFile = File(context.cacheDir, "sf_video_${System.currentTimeMillis()}.mp4")
+URL(videoUrl).openStream().use { i -> FileOutputStream(outFile).use { o -> i.copyTo(o) } }
+if (outFile.exists() && outFile.length() > 1000) return@withContext outFile
 }
-
+break
+} else if (st == "Failed") {
+withContext(Dispatchers.Main) { onProgress("Üretim başarısız: ${stJson.optString("reason")}") }
+return@withContext null
+}
+}
+}
+withContext(Dispatchers.Main) { onProgress("İşlem zaman aşımına uğradı, tekrar dene.") }
+null
+} catch (e: Exception) {
+withContext(Dispatchers.Main) { onProgress("Hata: ${e.message}") }
+null
+}
+}
 private fun saveVideoToGallery(context: Context, file: File) {
-    try {
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "VideoAI_${System.currentTimeMillis()}.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/VideoAI")
-        }
-        val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-        if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-            Toast.makeText(context, "Video Galeriye kaydedildi!", Toast.LENGTH_LONG).show()
-        }
-    } catch (e: Exception) {
-        Toast.makeText(context, "Hata: ${e.message}", Toast.LENGTH_LONG).show()
-    }
+try {
+val values = ContentValues().apply {
+put(MediaStore.Video.Media.DISPLAY_NAME, "VideoAI_${System.currentTimeMillis()}.mp4")
+put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/VideoAI")
 }
-
+val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+if (uri != null) {
+context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+Toast.makeText(context, "Video Galeriye kaydedildi!", Toast.LENGTH_LONG).show()
+}
+} catch (e: Exception) {
+Toast.makeText(context, "Hata: ${e.message}", Toast.LENGTH_LONG).show()
+}
+}
