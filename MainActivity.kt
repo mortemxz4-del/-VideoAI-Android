@@ -94,7 +94,7 @@ fun VideoAIApp() {
                 onValueChange = { hfToken = it.trim(); prefs.edit().putString("hf_token", hfToken).apply() },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                 leadingIcon = { Icon(Icons.Default.Key, null, tint = Purple) },
-                label = { Text("Ücretsiz Hugging Face Token (hf_...)", fontSize = 12.sp) },
+                label = { Text("Hugging Face Token (hf_...)", fontSize = 12.sp) },
                 placeholder = { Text("hf_xxxxxxxxxxxx", fontSize = 13.sp) },
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -214,9 +214,9 @@ private fun ModeButton(label: String, selected: Boolean, modifier: Modifier, onC
 
 private suspend fun translateTrToEn(text: String): String = withContext(Dispatchers.IO) {
     try {
-        val p = "https://"
+        val h = "https://" + "https://googleapis.com"
         val q = URLEncoder.encode(text, "UTF-8")
-        val conn = (URL(p + "https://googleapis.com").openConnection() as HttpURLConnection).apply {
+        val conn = (URL("$h/translate_a/single?client=gtx&sl=tr&tl=en&dt=t&q=$q").openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000; readTimeout = 8000
         }
         val arr = JSONArray(conn.inputStream.bufferedReader().readText()).getJSONArray(0)
@@ -229,69 +229,44 @@ private suspend fun translateTrToEn(text: String): String = withContext(Dispatch
 private suspend fun generateAIVideo(context: Context, trPrompt: String, token: String, onProgress: (String) -> Unit): File? = withContext(Dispatchers.IO) {
     withContext(Dispatchers.Main) { onProgress("Türkçe metin İngilizceye çevriliyor...") }
     val enPrompt = translateTrToEn(trPrompt)
-    val p = "https://"
+    val router = "https://" + "router.huggingface.co"
+    var lastError = "Bağlantı kurulamadı"
 
     if (token.startsWith("hf_")) {
-        for (model in listOf("Wan-AI/Wan2.1-T2V-1.3B", "ali-vilab/text-to-video-ms-1.7b", "cerspense/zeroscope_v2_576w")) {
+        val providers = listOf(
+            "fal-ai/models/Wan-AI/Wan2.1-T2V-14B",
+            "fal-ai/models/Lightricks/LTX-Video",
+            "replicate/models/wan-video/wan-2.1-t2v-480p",
+            "hf-inference/models/Wan-AI/Wan2.1-T2V-1.3B"
+        )
+        for (endpoint in providers) {
             try {
-                withContext(Dispatchers.Main) { onProgress("HF Token ile video üretiliyor ($enPrompt)...") }
-                val conn = (URL(p + "router.huggingface.co/hf-inference/models/$model").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"; setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Content-Type", "application/json"); connectTimeout = 90000; readTimeout = 90000; doOutput = true
+                withContext(Dispatchers.Main) { onProgress("Video üretiliyor ($enPrompt)...") }
+                val conn = (URL("$router/$endpoint").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json")
+                    connectTimeout = 120000; readTimeout = 120000; doOutput = true
                 }
                 conn.outputStream.use { it.write(JSONObject().put("inputs", enPrompt).toString().toByteArray()) }
-                if (conn.responseCode in 200..299) {
+                val code = conn.responseCode
+                if (code in 200..299) {
                     val out = File(context.cacheDir, "ai_${System.currentTimeMillis()}.mp4")
                     conn.inputStream.use { i -> FileOutputStream(out).use { o -> i.copyTo(o) } }
                     if (out.exists() && out.length() > 2000) return@withContext out
+                } else {
+                    val errText = conn.errorStream?.bufferedReader()?.readText()?.take(120) ?: ""
+                    lastError = "HF Kod $code: $errText"
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                lastError = "Hata: ${e.message}"
+            }
         }
+    } else {
+        lastError = "Lütfen geçerli bir hf_ Token gir."
     }
 
-    for ((baseUrl, endpoint, count) in listOf(
-        Triple(p + "wan-ai-wan2-1.hf.space", "t2v_generation_async", 6),
-        Triple(p + "cerspense-zeroscope-v2-xl.hf.space", "predict", 1)
-    )) {
-        try {
-            withContext(Dispatchers.Main) { onProgress("Sunucuda sıraya giriliyor ($enPrompt)...") }
-            val arr = JSONArray().apply { put(enPrompt); if (count > 1) { put("16:9"); put("5s"); put(""); put(true); put(42) } }
-            val conn = (URL("$baseUrl/gradio_api/call/$endpoint").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"; setRequestProperty("Content-Type", "application/json")
-                if (token.startsWith("hf_")) setRequestProperty("Authorization", "Bearer $token")
-                connectTimeout = 20000; readTimeout = 20000; doOutput = true
-            }
-            conn.outputStream.use { it.write(JSONObject().put("data", arr).toString().toByteArray()) }
-            if (conn.responseCode !in 200..299) continue
-            val eventId = JSONObject(conn.inputStream.bufferedReader().readText()).optString("event_id")
-            if (eventId.isBlank()) continue
-
-            withContext(Dispatchers.Main) { onProgress("Yapay zeka videoyu işliyor (30-90 sn sürebilir)...") }
-            val sConn = (URL("$baseUrl/gradio_api/call/$endpoint/$eventId").openConnection() as HttpURLConnection).apply {
-                if (token.startsWith("hf_")) setRequestProperty("Authorization", "Bearer $token")
-                connectTimeout = 120000; readTimeout = 120000
-            }
-            var videoUrl: String? = null
-            sConn.inputStream.bufferedReader().useLines { lines ->
-                for (line in lines) {
-                    if (line.startsWith("data:") && line.contains(".mp4")) {
-                        val ext = line.substringAfter("url", "").substringAfter(":", "").trim().trimStart('"', ' ').substringBefore('"')
-                        if (ext.contains(".mp4")) { videoUrl = ext; break }
-                    }
-                }
-            }
-            if (videoUrl != null) {
-                val fullUrl = if (videoUrl!!.startsWith("http")) videoUrl!! else "$baseUrl/gradio_api/file=$videoUrl"
-                val out = File(context.cacheDir, "ai_${System.currentTimeMillis()}.mp4")
-                URL(fullUrl).openStream().use { i -> FileOutputStream(out).use { o -> i.copyTo(o) } }
-                if (out.exists() && out.length() > 1000) return@withContext out
-            }
-        } catch (_: Exception) {}
-    }
-
-    withContext(Dispatchers.Main) {
-        onProgress(if (token.isBlank()) "Ücretsiz sunucular yoğun. Üstteki kutuya ücretsiz HF Token (hf_...) girip dene!" else "Model şu an yükleniyor, 20 sn sonra tekrar dene.")
-    }
+    withContext(Dispatchers.Main) { onProgress(lastError) }
     null
 }
 
