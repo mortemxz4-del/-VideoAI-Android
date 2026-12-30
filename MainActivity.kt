@@ -121,7 +121,7 @@ fun VideoAIApp() {
             OutlinedTextField(
                 value = prompt, onValueChange = { prompt = it },
                 modifier = Modifier.fillMaxWidth().height(120.dp),
-                placeholder = { Text("Örnek: Gökyüzünde süzülen renkli bir kuş...") },
+                placeholder = { Text("Örnek: Gün batımında sahilde giden spor araba...") },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
@@ -205,17 +205,22 @@ private fun ModeButton(label: String, selected: Boolean, modifier: Modifier, onC
 }
 
 private suspend fun translateTrToEn(text: String): String = withContext(Dispatchers.IO) {
+    val clean = text.replace("videosu oluştur", "", ignoreCase = true)
+        .replace("videosu olustur", "", ignoreCase = true)
+        .replace("videosu yap", "", ignoreCase = true)
+        .replace("video oluştur", "", ignoreCase = true)
+        .trim().ifBlank { text }
     try {
-        val h = "https://" + "https://googleapis.com"
-        val q = URLEncoder.encode(text, "UTF-8")
-        val conn = (URL("$h/translate_a/single?client=gtx&sl=tr&tl=en&dt=t&q=$q").openConnection() as HttpURLConnection).apply {
+        val domain = "translate." + "googleapis.com"
+        val q = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+        val conn = (URL("https://$domain/translate_a/single?client=gtx&sl=tr&tl=en&dt=t&q=$q").openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000; readTimeout = 8000
         }
         val arr = JSONArray(conn.inputStream.bufferedReader().readText()).getJSONArray(0)
         val sb = StringBuilder()
         for (i in 0 until arr.length()) sb.append(arr.getJSONArray(i).getString(0))
-        sb.toString().trim().ifBlank { text }
-    } catch (_: Exception) { text }
+        sb.toString().trim().ifBlank { clean }
+    } catch (_: Exception) { clean }
 }
 
 private suspend fun createFreeAIVideo(
@@ -226,26 +231,43 @@ private suspend fun createFreeAIVideo(
     onProgress: (String) -> Unit
 ): File? = withContext(Dispatchers.IO) {
     try {
-        val bitmap: Bitmap = if (isPhotoMode && imageUri != null) {
+        val frames = mutableListOf<Bitmap>()
+        if (isPhotoMode && imageUri != null) {
             withContext(Dispatchers.Main) { onProgress("Fotoğraf işleniyor...") }
-            context.contentResolver.openInputStream(imageUri)?.use { BitmapFactory.decodeStream(it) }
+            val bmp = context.contentResolver.openInputStream(imageUri)?.use { BitmapFactory.decodeStream(it) }
                 ?: return@withContext null
+            frames.add(bmp)
         } else {
-            withContext(Dispatchers.Main) { onProgress("Türkçe komut İngilizceye çevriliyor...") }
+            withContext(Dispatchers.Main) { onProgress("Türkçe komut çevriliyor...") }
             val enPrompt = translateTrToEn(trPrompt)
-            withContext(Dispatchers.Main) { onProgress("Ücretsiz AI motoru sahneyi çiziyor ($enPrompt)...") }
-            val host = "https://" + "image.pollinations.ai"
-            val q = URLEncoder.encode("$enPrompt, cinematic, high quality, detailed, 4k", "UTF-8")
-            val seed = (1000..999999).random()
-            val conn = (URL("$host/prompt/$q?width=720&height=480&nologo=true&seed=$seed").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 60000; readTimeout = 60000
+            val host = "image." + "pollinations.ai"
+            val angles = listOf(
+                "$enPrompt, wide establishing shot, cinematic lighting, photorealistic",
+                "$enPrompt, dynamic action shot, motion blur, cinematic film still",
+                "$enPrompt, dramatic close up angle, golden hour, hyperrealistic"
+            )
+            for ((idx, scenePrompt) in angles.withIndex()) {
+                withContext(Dispatchers.Main) { onProgress("Sahne ${idx + 1}/3 çiziliyor ($enPrompt)...") }
+                val q = URLEncoder.encode(scenePrompt, "UTF-8").replace("+", "%20")
+                val seed = (1000..999999).random()
+                val conn = (URL("https://$host/prompt/$q?width=720&height=480&nologo=true&seed=$seed").openConnection() as HttpURLConnection).apply {
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Android)")
+                    connectTimeout = 60000; readTimeout = 60000
+                }
+                if (conn.responseCode in 200..299) {
+                    val bmp = conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                    if (bmp != null) frames.add(bmp)
+                }
             }
-            conn.inputStream.use { BitmapFactory.decodeStream(it) } ?: return@withContext null
+            if (frames.isEmpty()) {
+                withContext(Dispatchers.Main) { onProgress("Görsel sunucusu geçici olarak meşgul, birkaç saniye sonra tekrar dene.") }
+                return@withContext null
+            }
         }
 
-        withContext(Dispatchers.Main) { onProgress("Sahne akıcı MP4 videoya dönüştürülüyor...") }
+        withContext(Dispatchers.Main) { onProgress("Sahneler akıcı MP4 videoya birleştiriliyor...") }
         val outFile = File(context.cacheDir, "video_ai_${System.currentTimeMillis()}.mp4")
-        encodeBitmapToMp4(bitmap, outFile)
+        encodeBitmapsToMp4(frames, outFile)
         if (outFile.exists() && outFile.length() > 1000) outFile else null
     } catch (e: Exception) {
         withContext(Dispatchers.Main) { onProgress("Hata oluştu: ${e.message}") }
@@ -253,14 +275,16 @@ private suspend fun createFreeAIVideo(
     }
 }
 
-private fun encodeBitmapToMp4(src: Bitmap, outFile: File) {
+private fun encodeBitmapsToMp4(bitmaps: List<Bitmap>, outFile: File) {
     val width = 640
     val height = 480
     val fps = 24
-    val totalFrames = 96
+    val framesPerScene = 48
+    val totalFrames = bitmaps.size * framesPerScene
+
     val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        setInteger(MediaFormat.KEY_BIT_RATE, 2000000)
+        setInteger(MediaFormat.KEY_BIT_RATE, 2500000)
         setInteger(MediaFormat.KEY_FRAME_RATE, fps)
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
     }
@@ -278,14 +302,24 @@ private fun encodeBitmapToMp4(src: Bitmap, outFile: File) {
 
     for (frame in 0..totalFrames) {
         if (frame < totalFrames) {
+            val sceneIdx = (frame / framesPerScene).coerceAtMost(bitmaps.size - 1)
+            val localProgress = (frame % framesPerScene).toFloat() / framesPerScene.toFloat()
+            val src = bitmaps[sceneIdx]
+
             val canvas: Canvas = surface.lockCanvas(null)
-            val progress = frame.toFloat() / totalFrames.toFloat()
-            val scale = 1.0f + (0.18f * progress)
+            val scale = if (sceneIdx % 2 == 0) 1.0f + (0.15f * localProgress) else 1.15f - (0.15f * localProgress)
             val scaledW = width * scale
             val scaledH = height * scale
-            val dx = -(scaledW - width) * progress
+            val dx = -(scaledW - width) * localProgress
             val dy = -(scaledH - height) * 0.5f
+            paint.alpha = 255
             canvas.drawBitmap(src, null, RectF(dx, dy, dx + scaledW, dy + scaledH), paint)
+
+            if (sceneIdx + 1 < bitmaps.size && localProgress > 0.75f) {
+                val fadeAlpha = (((localProgress - 0.75f) / 0.25f) * 255).toInt().coerceIn(0, 255)
+                paint.alpha = fadeAlpha
+                canvas.drawBitmap(bitmaps[sceneIdx + 1], null, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
+            }
             surface.unlockCanvasAndPost(canvas)
         } else {
             codec.signalEndOfInputStream()
@@ -325,16 +359,16 @@ private fun encodeBitmapToMp4(src: Bitmap, outFile: File) {
 private fun saveVideoToGallery(context: Context, file: File) {
     try {
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "VideoAI_${System.currentTimeMillis()}.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/VideoAI")
-        }
-        val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-        if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-            Toast.makeText(context, "Video Galeriye kaydedildi!", Toast.LENGTH_LONG).show()
-        }
-    } catch (e: Exception) {
-        Toast.makeText(context, "Hata: ${e.message}", Toast.LENGTH_LONG).show()
-    }
+put(MediaStore.Video.Media.DISPLAY_NAME, "VideoAI_${System.currentTimeMillis()}.mp4")
+put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/VideoAI")
+}
+val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+if (uri != null) {
+context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+Toast.makeText(context, "Video Galeriye kaydedildi!", Toast.LENGTH_LONG).show()
+}
+} catch (e: Exception) {
+Toast.makeText(context, "Hata: ${e.message}", Toast.LENGTH_LONG).show()
+}
 }
