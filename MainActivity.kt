@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -46,6 +47,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 private val Ink = Color(0xFF0B0B14)
 private val Panel = Color(0xFF171727)
@@ -63,6 +65,9 @@ class MainActivity : ComponentActivity() {
 fun VideoAIApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("video_ai_prefs", Context.MODE_PRIVATE) }
+
+    var hfToken by remember { mutableStateOf(prefs.getString("hf_token", "") ?: "") }
     var prompt by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("Yazıdan video") }
     var status by remember { mutableStateOf("Bir fikir yaz ve video oluşturmayı dene.") }
@@ -87,9 +92,29 @@ fun VideoAIApp() {
                 Spacer(Modifier.width(10.dp))
                 Text("VIDEO AI", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text("Hayal et. Yaz. Videoya dönüştür.", color = Muted, fontSize = 14.sp)
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
+
+            OutlinedTextField(
+                value = hfToken,
+                onValueChange = {
+                    hfToken = it.trim()
+                    prefs.edit().putString("hf_token", hfToken).apply()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Key, null, tint = Purple) },
+                label = { Text("Ücretsiz Hugging Face Token (hf_...)", fontSize = 12.sp) },
+                placeholder = { Text("hf_xxxxxxxxxxxx", fontSize = 13.sp) },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
+                    focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                    focusedLabelColor = Purple, unfocusedLabelColor = Muted
+                )
+            )
+            Spacer(Modifier.height(18.dp))
 
             Text("Ne oluşturmak istiyorsun?", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
@@ -114,12 +139,12 @@ fun VideoAIApp() {
             }
 
             Spacer(Modifier.height(16.dp))
-            Text("Video açıklaması", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Text("Video açıklaması (Türkçe yazabilirsin)", color = Color.White, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = prompt, onValueChange = { prompt = it },
-                modifier = Modifier.fillMaxWidth().height(130.dp),
-                placeholder = { Text("Örnek: Gün batımında sahilde koşan spor araba...") },
+                modifier = Modifier.fillMaxWidth().height(120.dp),
+                placeholder = { Text("Örnek: Gökyüzünde süzülen renkli bir kuş...") },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
@@ -135,7 +160,7 @@ fun VideoAIApp() {
                     isLoading = true
                     videoFile = null
                     scope.launch {
-                        val res = generateFreeAIVideo(context, prompt) { status = it }
+                        val res = generateAIVideo(context, prompt, hfToken) { status = it }
                         isLoading = false
                         if (res != null) { videoFile = res; status = "Video başarıyla oluşturuldu!" }
                     }
@@ -181,79 +206,15 @@ fun VideoAIApp() {
                         )
                         Spacer(Modifier.height(10.dp))
                         Button(
-                            onClick = { saveVideoToGallery(context, file) },
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF30234F))
-                        ) {
-                            Icon(Icons.Default.Download, null, tint = Purple)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Videoyu Galeriye Kaydet", color = Color.White)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModeButton(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick, modifier = modifier.height(50.dp), shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.outlinedButtonColors(containerColor = if (selected) Color(0xFF30234F) else Panel, contentColor = Color.White),
-        border = BorderStroke(1.dp, if (selected) Purple else Color(0xFF454158))
-    ) { Text(label, fontSize = 12.sp) }
-}
-
-private suspend fun generateFreeAIVideo(context: Context, prompt: String, onProgress: (String) -> Unit): File? = withContext(Dispatchers.IO) {
-val p = "https://"
-val spaces = listOf(
-Triple(p + "wan-ai-wan2-1.hf.space", "t2v_generation_async", 6),
-Triple(p + "cerspense-zeroscope-v2-xl.hf.space", "predict", 1)
-)
-for ((baseUrl, endpoint, count) in spaces) {
-try {
-withContext(Dispatchers.Main) { onProgress("Ücretsiz AI sunucusuna bağlanılıyor...") }
-val arr = JSONArray().apply {
-put(prompt)
-if (count > 1) { put("16:9"); put("5s"); put(""); put(true); put(42) }
-}
-val conn = (URL("$baseUrl/gradio_api/call/$endpoint").openConnection() as HttpURLConnection).apply {
-requestMethod = "POST"; setRequestProperty("Content-Type", "application/json")
-connectTimeout = 20000; readTimeout = 20000; doOutput = true
-}
-conn.outputStream.use { it.write(JSONObject().put("data", arr).toString().toByteArray()) }
-if (conn.responseCode !in 200..299) continue
-val eventId = JSONObject(conn.inputStream.bufferedReader().readText()).optString("event_id")
-if (eventId.isBlank()) continue
-withContext(Dispatchers.Main) { onProgress("Yapay zeka sahneyi işliyor (30-90 sn sürebilir)...") }
-val sConn = (URL("$baseUrl/gradio_api/call/$endpoint/$eventId").openConnection() as HttpURLConnection).apply {
-connectTimeout = 120000; readTimeout = 120000
-}
-var videoUrl: String? = null
-sConn.inputStream.bufferedReader().useLines { lines ->
-for (line in lines) {
-if (line.startsWith("data:") && line.contains(".mp4")) {
-val afterUrl = line.substringAfter("url", "")
-val extracted = afterUrl.substringAfter(":", "").trim().trimStart('"', ' ').substringBefore('"')
-if (extracted.contains(".mp4")) {
-videoUrl = extracted
-break
-}
-}
-}
-}
-if (videoUrl != null) {
-withContext(Dispatchers.Main) { onProgress("Video indiriliyor...") }
-val fullUrl = if (videoUrl!!.startsWith("http")) videoUrl!! else "$baseUrl/gradio_api/file=$videoUrl"
 val out = File(context.cacheDir, "ai_${System.currentTimeMillis()}.mp4")
 URL(fullUrl).openStream().use { i -> FileOutputStream(out).use { o -> i.copyTo(o) } }
 if (out.exists() && out.length() > 1000) return@withContext out
 }
 } catch (_: Exception) {}
 }
-withContext(Dispatchers.Main) { onProgress("Ücretsiz GPU sunucuları şu an yoğun. Birkaç dakika sonra tekrar dene.") }
+withContext(Dispatchers.Main) {
+onProgress(if (token.isBlank()) "Ücretsiz sunucular yoğun. Üstteki kutuya ücretsiz HF Token (hf_...) girip tekrar dene!" else "Model şu an yükleniyor, 20 saniye sonra tekrar dene.")
+}
 null
 }
 private fun saveVideoToGallery(context: Context, file: File) {
