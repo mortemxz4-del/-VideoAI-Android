@@ -40,15 +40,21 @@ jobs:
 
       - name: Java ve Kotlin JVM hedeflerini 17 yap
         run: |
-          find project -type f -name "*.gradle.kts" -exec sed -i 's/VERSION_1_8/VERSION_17/g' {} +
-          find project -type f -name "*.gradle.kts" -exec sed -i 's/jvmTarget = "1.8"/jvmTarget = "17"/g' {} +
           APP_GRADLE=$(find project -path "*/app/build.gradle.kts" | head -n 1)
           if [ -n "$APP_GRADLE" ]; then
             cat << 'EOF' >> "$APP_GRADLE"
 
-          tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
-              sourceCompatibility = "17"
-              targetCompatibility = "17"
+          android {
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+          }
+
+          tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
           }
           EOF
           fi
@@ -68,3 +74,5 @@ jobs:
         with:
           name: VideoAI-APK
           path: project/**/app/build/outputs/apk/debug/app-debug.apk
+
+
