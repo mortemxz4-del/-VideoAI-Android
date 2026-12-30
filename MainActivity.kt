@@ -7,11 +7,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Base64
 import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -33,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -61,12 +65,19 @@ fun VideoAIApp() {
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("video_ai_prefs", Context.MODE_PRIVATE) }
 
-    var serverUrl by remember { mutableStateOf(prefs.getString("colab_url", "") ?: "") }
+    var apiKey by remember { mutableStateOf(prefs.getString("sf_key", "") ?: "") }
     var prompt by remember { mutableStateOf("") }
-    var durationSec by remember { mutableIntStateOf(5) }
-    var status by remember { mutableStateOf("Google Colab sunucu linkini gir, sahneyi yaz ve ücretsiz videonu üret.") }
+    var mode by remember { mutableStateOf("Yazıdan video") }
+    var imageSize by remember { mutableStateOf("1280x720") }
+    var status by remember { mutableStateOf("SiliconFlow API anahtarını gir, sahneyi yaz ve gerçek hareketli videonu üret.") }
     var isLoading by remember { mutableStateOf(false) }
     var videoFile by remember { mutableStateOf<File?>(null) }
+    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        selectedImageUri = uri
+        if (uri != null) status = "Fotoğraf seçildi. Şimdi hareket açıklamasını yaz."
+    }
 
     MaterialTheme(colorScheme = darkColorScheme(background = Ink, surface = Panel, primary = Purple)) {
         Column(
@@ -79,16 +90,16 @@ fun VideoAIApp() {
                 Text("VIDEO AI", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             }
             Spacer(Modifier.height(6.dp))
-            Text("Ücretsiz Google Colab GPU Video Motoru", color = Muted, fontSize = 14.sp)
+            Text("SiliconFlow Wan 2.1 Gerçek Hareketli Video Motoru", color = Muted, fontSize = 14.sp)
             Spacer(Modifier.height(16.dp))
 
             OutlinedTextField(
-                value = serverUrl,
-                onValueChange = { serverUrl = it.trim().trimEnd('/'); prefs.edit().putString("colab_url", serverUrl).apply() },
+                value = apiKey,
+                onValueChange = { apiKey = it.trim(); prefs.edit().putString("sf_key", apiKey).apply() },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
-                leadingIcon = { Icon(Icons.Default.Cloud, null, tint = Purple) },
-                label = { Text("Google Colab Sunucu Linki", fontSize = 12.sp) },
-                placeholder = { Text("https://trycloudflare.com", fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Default.Key, null, tint = Purple) },
+                label = { Text("SiliconFlow API Anahtarı (sk-...)", fontSize = 12.sp) },
+                placeholder = { Text("sk-xxxxxxxxxxxxxxxx", fontSize = 13.sp) },
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
@@ -97,12 +108,33 @@ fun VideoAIApp() {
             )
             Spacer(Modifier.height(16.dp))
 
-            Text("Video süresi seç", color = Color.White, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(4, 8, 12).forEach { sec ->
-                    ModeButton("${sec} sn", durationSec == sec, Modifier.weight(1f)) { durationSec = sec }
+            Text("Ne oluşturmak istiyorsun?", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ModeButton("Yazıdan video", mode == "Yazıdan video", Modifier.weight(1f)) { mode = "Yazıdan video" }
+                ModeButton("Fotoğraftan video", mode == "Fotoğraftan video", Modifier.weight(1f)) { mode = "Fotoğraftan video" }
+            }
+
+            if (mode == "Fotoğraftan video") {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { imagePicker.launch("image/*") },
+                    modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, Purple)
+                ) {
+                    Icon(Icons.Default.Image, null, tint = Purple)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (selectedImageUri != null) "Fotoğraf seçildi (Değiştir)" else "Galeriden fotoğraf seç", color = Color.White)
                 }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text("Video formatı", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ModeButton("Yatay (16:9)", imageSize == "1280x720", Modifier.weight(1f)) { imageSize = "1280x720" }
+                ModeButton("Dikey (9:16)", imageSize == "720x1280", Modifier.weight(1f)) { imageSize = "720x1280" }
             }
 
             Spacer(Modifier.height(14.dp))
@@ -111,7 +143,7 @@ fun VideoAIApp() {
             OutlinedTextField(
                 value = prompt, onValueChange = { prompt = it },
                 modifier = Modifier.fillMaxWidth().height(120.dp),
-                placeholder = { Text("Örnek: Gökyüzünde kanat çırparak uçan kartal...") },
+                placeholder = { Text("Örnek: Gökyüzünde kanat çırparak uçan şahin...") },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
@@ -123,11 +155,12 @@ fun VideoAIApp() {
 
             Button(
                 onClick = {
-                    if (!serverUrl.startsWith("http")) { status = "Lütfen önce geçerli Google Colab linkini yapıştır."; return@Button }
+                    if (!apiKey.startsWith("sk-")) { status = "Lütfen geçerli bir SiliconFlow (sk-...) API anahtarı gir."; return@Button }
                     if (prompt.isBlank()) { status = "Önce videonun nasıl olacağını yaz."; return@Button }
+                    if (mode == "Fotoğraftan video" && selectedImageUri == null) { status = "Lütfen önce galeriden bir fotoğraf seç."; return@Button }
                     isLoading = true; videoFile = null
                     scope.launch {
-                        val res = generateColabVideo(context, serverUrl, prompt, durationSec) { status = it }
+                        val res = generateSiliconFlowVideo(context, apiKey, prompt, imageSize, mode == "Fotoğraftan video", selectedImageUri) { status = it }
                         isLoading = false
                         if (res != null) { videoFile = res; status = "Gerçek hareketli video başarıyla oluşturuldu!" }
                     }
@@ -138,11 +171,11 @@ fun VideoAIApp() {
                 if (isLoading) {
                     CircularProgressIndicator(color = Color(0xFF120D20), modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("GPU Video Üretiyor...", fontWeight = FontWeight.Bold, color = Color(0xFF120D20))
+                    Text("Üretiliyor...", fontWeight = FontWeight.Bold, color = Color(0xFF120D20))
                 } else {
                     Icon(Icons.Default.AutoAwesome, null, tint = Color(0xFF120D20))
                     Spacer(Modifier.width(8.dp))
-                    Text("Gerçek Video Oluştur (${durationSec} sn)", fontWeight = FontWeight.Bold, color = Color(0xFF120D20))
+                    Text("Gerçek Video Oluştur", fontWeight = FontWeight.Bold, color = Color(0xFF120D20))
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -228,44 +261,96 @@ private suspend fun translateTrToEn(text: String): String = withContext(Dispatch
     clean
 }
 
-private suspend fun generateColabVideo(
+private suspend fun generateSiliconFlowVideo(
     context: Context,
-    serverUrl: String,
+    apiKey: String,
     trPrompt: String,
-    durationSec: Int,
+    imageSize: String,
+    isPhotoMode: Boolean,
+    imageUri: Uri?,
     onProgress: (String) -> Unit
 ): File? = withContext(Dispatchers.IO) {
     try {
         withContext(Dispatchers.Main) { onProgress("Türkçe komut İngilizceye çevriliyor...") }
         val enPrompt = translateTrToEn(trPrompt)
 
-        withContext(Dispatchers.Main) { onProgress("Google Colab T4 GPU videoyu üretiyor ($enPrompt)...") }
-        val payload = JSONObject().apply {
+        val sfHost = "api." + "siliconflow.com"
+        val modelName = if (isPhotoMode) "Wan-AI/Wan2.1-I2V-14B-720P-Turbo" else "Wan-AI/Wan2.1-T2V-14B-Turbo"
+
+        val payloadObj = JSONObject().apply {
+            put("model", modelName)
             put("prompt", enPrompt)
-            put("seconds", durationSec)
-        }.toString()
-
-        val conn = (URL("$serverUrl/generate").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            setRequestProperty("Content-Type", "application/json")
-            connectTimeout = 300000
-            readTimeout = 300000
-            doOutput = true
+            put("image_size", imageSize)
+            if (isPhotoMode && imageUri != null) {
+                withContext(Dispatchers.Main) { onProgress("Fotoğraf hazırlanıyor...") }
+                val bytes = context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
+                    ?: return@withContext null
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                put("image", "data:image/jpeg;base64,$b64")
+            }
         }
-        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
 
-        if (conn.responseCode !in 200..299) {
-            val err = conn.errorStream?.bufferedReader()?.readText()?.take(120) ?: ""
-            withContext(Dispatchers.Main) { onProgress("Sunucu hatası (${conn.responseCode}): $err") }
+        withContext(Dispatchers.Main) { onProgress("SiliconFlow Wan 2.1 motoruna gönderiliyor ($enPrompt)...") }
+        val submitConn = (URL("https://$sfHost/v1/video/submit").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json")
+            connectTimeout = 30000; readTimeout = 30000; doOutput = true
+        }
+        submitConn.outputStream.use { it.write(payloadObj.toString().toByteArray(Charsets.UTF_8)) }
+
+        val submitCode = submitConn.responseCode
+        if (submitCode !in 200..299) {
+            val err = submitConn.errorStream?.bufferedReader()?.readText()?.take(150) ?: ""
+            withContext(Dispatchers.Main) { onProgress("SiliconFlow Hata ($submitCode): $err") }
             return@withContext null
         }
 
-        withContext(Dispatchers.Main) { onProgress("Üretilen video telefona indiriliyor...") }
-        val outFile = File(context.cacheDir, "colab_video_${System.currentTimeMillis()}.mp4")
-        conn.inputStream.use { i -> FileOutputStream(outFile).use { o -> i.copyTo(o) } }
-        if (outFile.exists() && outFile.length() > 1000) outFile else null
+        val submitJson = JSONObject(submitConn.inputStream.bufferedReader().readText())
+        val requestId = submitJson.optString("requestId")
+        if (requestId.isBlank()) {
+            withContext(Dispatchers.Main) { onProgress("İstek ID alınamadı, tekrar dene.") }
+            return@withContext null
+        }
+
+        var attempts = 0
+        while (attempts < 60) {
+            delay(3000)
+            attempts++
+            withContext(Dispatchers.Main) { onProgress("Gerçek hareketli video işleniyor (${attempts * 3} sn)...") }
+
+            val stPayload = JSONObject().put("requestId", requestId).toString()
+            val stConn = (URL("https://$sfHost/v1/video/status").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Content-Type", "application/json")
+                connectTimeout = 20000; readTimeout = 20000; doOutput = true
+            }
+            stConn.outputStream.use { it.write(stPayload.toByteArray(Charsets.UTF_8)) }
+
+            if (stConn.responseCode in 200..299) {
+                val stJson = JSONObject(stConn.inputStream.bufferedReader().readText())
+                val st = stJson.optString("status")
+                if (st == "Succeed") {
+                    val videos = stJson.optJSONObject("results")?.optJSONArray("videos")
+                    val videoUrl = videos?.optJSONObject(0)?.optString("url") ?: ""
+                    if (videoUrl.isNotBlank()) {
+                        withContext(Dispatchers.Main) { onProgress("Video indiriliyor...") }
+                        val outFile = File(context.cacheDir, "sf_video_${System.currentTimeMillis()}.mp4")
+                        URL(videoUrl).openStream().use { i -> FileOutputStream(outFile).use { o -> i.copyTo(o) } }
+                        if (outFile.exists() && outFile.length() > 1000) return@withContext outFile
+                    }
+                    break
+                } else if (st == "Failed") {
+                    withContext(Dispatchers.Main) { onProgress("Üretim başarısız: ${stJson.optString("reason")}") }
+                    return@withContext null
+                }
+            }
+        }
+        withContext(Dispatchers.Main) { onProgress("İşlem zaman aşımına uğradı, tekrar dene.") }
+        null
     } catch (e: Exception) {
-        withContext(Dispatchers.Main) { onProgress("Bağlantı hatası: Colab sekmesinin açık olduğundan emin ol. (${e.message})") }
+        withContext(Dispatchers.Main) { onProgress("Hata: ${e.message}") }
         null
     }
 }
