@@ -260,7 +260,6 @@ private suspend fun translateTrToEn(text: String): String = withContext(Dispatch
 
     clean
 }
-
 private suspend fun generateSiliconFlowVideo(
     context: Context,
     apiKey: String,
@@ -275,41 +274,54 @@ private suspend fun generateSiliconFlowVideo(
         val enPrompt = translateTrToEn(trPrompt)
 
         val sfHost = "api." + "siliconflow.com"
-        val modelName = if (isPhotoMode) "Wan-AI/Wan2.1-I2V-14B-720P-Turbo" else "Wan-AI/Wan2.1-T2V-14B-Turbo"
+        val models = if (isPhotoMode) {
+            listOf("Wan-AI/Wan2.2-I2V-A14B", "Wan-AI/Wan2.2-TI2V-5B")
+        } else {
+            listOf("Wan-AI/Wan2.2-T2V-A14B", "Wan-AI/Wan2.2-TI2V-5B", "tencent/HunyuanVideo")
+        }
 
-        val payloadObj = JSONObject().apply {
-            put("model", modelName)
-            put("prompt", enPrompt)
-            put("image_size", imageSize)
-            if (isPhotoMode && imageUri != null) {
-                withContext(Dispatchers.Main) { onProgress("Fotoğraf hazırlanıyor...") }
-                val bytes = context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
-                    ?: return@withContext null
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                put("image", "data:image/jpeg;base64,$b64")
+        var imageBase64: String? = null
+        if (isPhotoMode && imageUri != null) {
+            withContext(Dispatchers.Main) { onProgress("Fotoğraf hazırlanıyor...") }
+            val bytes = context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
+                ?: return@withContext null
+            imageBase64 = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
+
+        var lastError = "Model yanıt vermedi"
+        var requestId = ""
+
+        for (modelName in models) {
+            val payloadObj = JSONObject().apply {
+                put("model", modelName)
+                put("prompt", enPrompt)
+                put("image_size", imageSize)
+                if (imageBase64 != null) put("image", imageBase64)
+            }
+
+            withContext(Dispatchers.Main) { onProgress("Model deneniyor: $modelName ($enPrompt)...") }
+            val submitConn = (URL("https://$sfHost/v1/video/submit").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Content-Type", "application/json")
+                connectTimeout = 30000; readTimeout = 30000; doOutput = true
+            }
+            submitConn.outputStream.use { it.write(payloadObj.toString().toByteArray(Charsets.UTF_8)) }
+
+            val submitCode = submitConn.responseCode
+            if (submitCode in 200..299) {
+                val submitJson = JSONObject(submitConn.inputStream.bufferedReader().readText())
+                requestId = submitJson.optString("requestId")
+                if (requestId.isNotBlank()) break
+            } else {
+                val err = submitConn.errorStream?.bufferedReader()?.readText()?.take(140) ?: ""
+                lastError = "SiliconFlow ($submitCode): $err"
+                if (submitCode == 401 || submitCode == 402) break
             }
         }
 
-        withContext(Dispatchers.Main) { onProgress("SiliconFlow Wan 2.1 motoruna gönderiliyor ($enPrompt)...") }
-        val submitConn = (URL("https://$sfHost/v1/video/submit").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            setRequestProperty("Authorization", "Bearer $apiKey")
-            setRequestProperty("Content-Type", "application/json")
-            connectTimeout = 30000; readTimeout = 30000; doOutput = true
-        }
-        submitConn.outputStream.use { it.write(payloadObj.toString().toByteArray(Charsets.UTF_8)) }
-
-        val submitCode = submitConn.responseCode
-        if (submitCode !in 200..299) {
-            val err = submitConn.errorStream?.bufferedReader()?.readText()?.take(150) ?: ""
-            withContext(Dispatchers.Main) { onProgress("SiliconFlow Hata ($submitCode): $err") }
-            return@withContext null
-        }
-
-        val submitJson = JSONObject(submitConn.inputStream.bufferedReader().readText())
-        val requestId = submitJson.optString("requestId")
         if (requestId.isBlank()) {
-            withContext(Dispatchers.Main) { onProgress("İstek ID alınamadı, tekrar dene.") }
+            withContext(Dispatchers.Main) { onProgress(lastError) }
             return@withContext null
         }
 
@@ -371,3 +383,4 @@ private fun saveVideoToGallery(context: Context, file: File) {
         Toast.makeText(context, "Hata: ${e.message}", Toast.LENGTH_LONG).show()
     }
 }
+
