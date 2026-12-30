@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -64,7 +63,6 @@ class MainActivity : ComponentActivity() {
 fun VideoAIApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
     var prompt by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("Yazıdan video") }
     var status by remember { mutableStateOf("Bir fikir yaz ve video oluşturmayı dene.") }
@@ -72,23 +70,14 @@ fun VideoAIApp() {
     var videoFile by remember { mutableStateOf<File?>(null) }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
 
-    val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         selectedImageUri = uri
-        if (uri != null) {
-            status = "Fotoğraf seçildi. Şimdi hareket açıklamasını yazıp oluşturabilirsin."
-        }
+        if (uri != null) status = "Fotoğraf seçildi. Şimdi hareket açıklamasını yaz."
     }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            background = Ink, surface = Panel, primary = Purple
-        )
-    ) {
+    MaterialTheme(colorScheme = darkColorScheme(background = Ink, surface = Panel, primary = Purple)) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
+            modifier = Modifier.fillMaxSize()
                 .background(Brush.verticalGradient(listOf(Color(0xFF17112B), Ink)))
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
@@ -100,50 +89,37 @@ fun VideoAIApp() {
             }
             Spacer(Modifier.height(8.dp))
             Text("Hayal et. Yaz. Videoya dönüştür.", color = Muted, fontSize = 14.sp)
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(24.dp))
 
-            Text("Ne oluşturmak istiyorsun?", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(14.dp))
+            Text("Ne oluşturmak istiyorsun?", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ModeButton("Yazıdan video", mode == "Yazıdan video", Modifier.weight(1f)) {
-                    mode = "Yazıdan video"
-                }
-                ModeButton("Fotoğraftan video", mode == "Fotoğraftan video", Modifier.weight(1f)) {
-                    mode = "Fotoğraftan video"
-                }
+                ModeButton("Yazıdan video", mode == "Yazıdan video", Modifier.weight(1f)) { mode = "Yazıdan video" }
+                ModeButton("Fotoğraftan video", mode == "Fotoğraftan video", Modifier.weight(1f)) { mode = "Fotoğraftan video" }
             }
 
             if (mode == "Fotoğraftan video") {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = { imagePicker.launch("image/*") },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Purple),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Color(0xFF221C38),
-                        contentColor = Color.White
-                    )
+                    border = BorderStroke(1.dp, Purple)
                 ) {
                     Icon(Icons.Default.Image, null, tint = Purple)
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (selectedImageUri != null) "Fotoğraf seçildi (Değiştir)" else "Galeriden fotoğraf seç",
-                        fontSize = 14.sp
-                    )
+                    Text(if (selectedImageUri != null) "Fotoğraf seçildi (Değiştir)" else "Galeriden fotoğraf seç", color = Color.White)
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
-
+            Spacer(Modifier.height(16.dp))
             Text("Video açıklaması", color = Color.White, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
-                value = prompt,
-                onValueChange = { prompt = it },
-                modifier = Modifier.fillMaxWidth().height(140.dp),
-                placeholder = { Text("Örnek: Gün batımında sahilde koşan, sinematik bir spor araba...") },
+                value = prompt, onValueChange = { prompt = it },
+                modifier = Modifier.fillMaxWidth().height(130.dp),
+                placeholder = { Text("Örnek: Gün batımında sahilde koşan spor araba...") },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF454158),
@@ -151,45 +127,27 @@ fun VideoAIApp() {
                     focusedPlaceholderColor = Muted, unfocusedPlaceholderColor = Muted
                 )
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
 
             Button(
                 onClick = {
-                    if (prompt.isBlank()) {
-                        status = "Önce videonun nasıl olacağını yaz."
-                        return@Button
-                    }
-                    if (mode == "Fotoğraftan video" && selectedImageUri == null) {
-                        status = "Lütfen önce galeriden bir fotoğraf seç."
-                        return@Button
-                    }
+                    if (prompt.isBlank()) { status = "Önce videonun nasıl olacağını yaz."; return@Button }
                     isLoading = true
                     videoFile = null
                     scope.launch {
-                        val result = generateFreeAIVideo(
-                            context = context,
-                            prompt = prompt,
-                            onProgress = { msg -> status = msg }
-                        )
+                        val res = generateFreeAIVideo(context, prompt) { status = it }
                         isLoading = false
-                        if (result != null) {
-                            videoFile = result
-                            status = "Video başarıyla oluşturuldu!"
-                        }
+                        if (res != null) { videoFile = res; status = "Video başarıyla oluşturuldu!" }
                     }
                 },
                 enabled = !isLoading,
-                modifier = Modifier.fillMaxWidth().height(54.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Purple)
             ) {
                 if (isLoading) {
-                    CircularProgressIndicator(
-                        color = Color(0xFF120D20),
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.5.dp
-                    )
-                    Spacer(Modifier.width(10.dp))
+                    CircularProgressIndicator(color = Color(0xFF120D20), modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
                     Text("Üretiliyor...", fontWeight = FontWeight.Bold, color = Color(0xFF120D20))
                 } else {
                     Icon(Icons.Default.AutoAwesome, null, tint = Color(0xFF120D20))
@@ -199,12 +157,7 @@ fun VideoAIApp() {
             }
 
             Spacer(Modifier.height(14.dp))
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Panel),
-                shape = RoundedCornerShape(16.dp)
-            ) {
+            Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Movie, null, tint = Purple)
@@ -215,19 +168,103 @@ fun VideoAIApp() {
                     Text(status, color = Muted, fontSize = 14.sp)
 
                     videoFile?.let { file ->
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(12.dp))
                         AndroidView(
                             factory = { ctx ->
                                 VideoView(ctx).apply {
-                                    val mc = MediaController(ctx)
-                                    mc.setAnchorView(this)
-                                    setMediaController(mc)
+                                    setMediaController(MediaController(ctx).apply { setAnchorView(this@apply) })
                                     setVideoURI(Uri.fromFile(file))
-                                    setOnPreparedListener { mp ->
-                                        mp.isLooping = true
-                                        start()
-                                    }
+                                    setOnPreparedListener { it.isLooping = true; start() }
                                 }
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(12.dp))
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = { saveVideoToGallery(context, file) },
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF30234F))
+                        ) {
+                            Icon(Icons.Default.Download, null, tint = Purple)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Videoyu Galeriye Kaydet", color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeButton(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick, modifier = modifier.height(50.dp), shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = if (selected) Color(0xFF30234F) else Panel, contentColor = Color.White),
+        border = BorderStroke(1.dp, if (selected) Purple else Color(0xFF454158))
+    ) { Text(label, fontSize = 12.sp) }
+}
+
+private suspend fun generateFreeAIVideo(context: Context, prompt: String, onProgress: (String) -> Unit): File? = withContext(Dispatchers.IO) {
+val p = "https://"
+val spaces = listOf(
+Triple(p + "wan-ai-wan2-1.hf.space", "t2v_generation_async", 6),
+Triple(p + "cerspense-zeroscope-v2-xl.hf.space", "predict", 1)
+)
+for ((baseUrl, endpoint, count) in spaces) {
+try {
+withContext(Dispatchers.Main) { onProgress("Ücretsiz AI sunucusuna bağlanılıyor...") }
+val arr = JSONArray().apply {
+put(prompt)
+if (count > 1) { put("16:9"); put("5s"); put(""); put(true); put(42) }
+}
+val conn = (URL("$baseUrl/gradio_api/call/$endpoint").openConnection() as HttpURLConnection).apply {
+requestMethod = "POST"; setRequestProperty("Content-Type", "application/json")
+connectTimeout = 20000; readTimeout = 20000; doOutput = true
+}
+conn.outputStream.use { it.write(JSONObject().put("data", arr).toString().toByteArray()) }
+if (conn.responseCode !in 200..299) continue
+val eventId = JSONObject(conn.inputStream.bufferedReader().readText()).optString("event_id")
+if (eventId.isBlank()) continue
+withContext(Dispatchers.Main) { onProgress("Yapay zeka sahneyi işliyor (30-90 sn sürebilir)...") }
+val sConn = (URL("$baseUrl/gradio_api/call/$endpoint/$eventId").openConnection() as HttpURLConnection).apply {
+connectTimeout = 120000; readTimeout = 120000
+}
+var videoUrl: String? = null
+sConn.inputStream.bufferedReader().useLines { lines ->
+for (line in lines) {
+if (line.startsWith("data:") && line.contains(".mp4")) {
+videoUrl = Regex(""url"\s*:\s*"([^"]+\.mp4[^"]*)"").find(line)?.groupValues?.get(1)
+if (videoUrl != null) break
+}
+}
+}
+if (videoUrl != null) {
+withContext(Dispatchers.Main) { onProgress("Video indiriliyor...") }
+val fullUrl = if (videoUrl!!.startsWith("http")) videoUrl!! else "$baseUrl/gradio_api/file=$videoUrl"
+val out = File(context.cacheDir, "ai_${System.currentTimeMillis()}.mp4")
+URL(fullUrl).openStream().use { i -> FileOutputStream(out).use { o -> i.copyTo(o) } }
+if (out.exists() && out.length() > 1000) return@withContext out
+}
+} catch (_: Exception) {}
+}
+withContext(Dispatchers.Main) { onProgress("Ücretsiz GPU sunucuları şu an yoğun. Birkaç dakika sonra tekrar dene.") }
+null
+}
+private fun saveVideoToGallery(context: Context, file: File) {
+try {
+val values = ContentValues().apply {
+put(MediaStore.Video.Media.DISPLAY_NAME, "VideoAI_${System.currentTimeMillis()}.mp4")
+put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/VideoAI")
+}
+val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+if (uri != null) {
+context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+Toast.makeText(context, "Video Galeriye kaydedildi!", Toast.LENGTH_LONG).show()
+}
+} catch (e: Exception) {
+Toast.makeText(context, "Hata: ${e.message}", Toast.LENGTH_LONG).show()
+}
+}
